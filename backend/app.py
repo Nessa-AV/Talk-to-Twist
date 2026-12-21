@@ -19,7 +19,7 @@ from services.validation.text_validator import RapidFuzzTextValidator
 from extensions import limiter
 
 
-def create_app(config_object=Config):
+def gunicorn "app:create_app(config_object=Config)":
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
