@@ -3,11 +3,12 @@
 Every query uses ? placeholders. Never build SQL by pasting user input
 into the string: that is how SQL injection happens.
 """
+from db.timeutil import utc_now
 
 _SELECT = """
 SELECT e.id, e.text, e.ipa, e.difficulty, e.audio_path, e.description,
        e.created_at, e.updated_at,
-       GROUP_CONCAT(p.symbol, '|') AS phonemes
+       STRING_AGG(p.symbol, '|') AS phonemes
 FROM exercises e
 LEFT JOIN exercise_phonemes ep ON ep.exercise_id = e.id
 LEFT JOIN phonemes p           ON p.id = ep.phoneme_id
@@ -68,21 +69,22 @@ def _set_phonemes(db, exercise_id: int, symbols: list) -> None:
     """Replace the exercise's phoneme links (caller manages the transaction)."""
     db.execute("DELETE FROM exercise_phonemes WHERE exercise_id = ?", (exercise_id,))
     for symbol in dict.fromkeys(symbols):  # de-duplicate, keep order
-        db.execute("INSERT OR IGNORE INTO phonemes (symbol) VALUES (?)", (symbol,))
+        db.execute("INSERT INTO phonemes (symbol) VALUES (?) ON CONFLICT DO NOTHING", (symbol,))
         phoneme_id = db.execute(
             "SELECT id FROM phonemes WHERE symbol = ?", (symbol,)
         ).fetchone()["id"]
         db.execute(
-            "INSERT OR IGNORE INTO exercise_phonemes (exercise_id, phoneme_id) VALUES (?, ?)",
+            "INSERT INTO exercise_phonemes (exercise_id, phoneme_id) VALUES (?, ?) "
+            "ON CONFLICT DO NOTHING",
             (exercise_id, phoneme_id),
         )
 
 
 def create_exercise(db, data: dict) -> int:
     with db:  # one transaction: commits on success, rolls back on error
-        cursor = db.execute(
+        exercise_id = db.execute(
             "INSERT INTO exercises (text, ipa, difficulty, audio_path, description) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?) RETURNING id",
             (
                 data["text"],
                 data.get("ipa", ""),
@@ -90,8 +92,7 @@ def create_exercise(db, data: dict) -> int:
                 data.get("audio_path"),
                 data.get("description"),
             ),
-        )
-        exercise_id = cursor.lastrowid
+        ).fetchone()["id"]
         _set_phonemes(db, exercise_id, data.get("target_phonemes", []))
     return exercise_id
 
@@ -101,8 +102,8 @@ def update_exercise(db, exercise_id: int, data: dict) -> bool:
     # Column names come from our own whitelist, never from the client.
     columns = [c for c in _UPDATABLE_COLUMNS if c in data]
     assignments = "".join(f"{c} = ?, " for c in columns)
-    sql = f"UPDATE exercises SET {assignments}updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-    values = [data[c] for c in columns] + [exercise_id]
+    sql = f"UPDATE exercises SET {assignments}updated_at = ? WHERE id = ?"
+    values = [data[c] for c in columns] + [utc_now(), exercise_id]
 
     with db:
         cursor = db.execute(sql, values)
@@ -126,8 +127,8 @@ def set_audio_path(db, exercise_id: int, new_path: str):
     old_path = get_audio_path(db, exercise_id)
     with db:
         db.execute(
-            "UPDATE exercises SET audio_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (new_path, exercise_id),
+            "UPDATE exercises SET audio_path = ?, updated_at = ? WHERE id = ?",
+            (new_path, utc_now(), exercise_id),
         )
     return old_path
 
@@ -136,8 +137,8 @@ def set_audio_path_if_missing(db, exercise_id: int, filename: str) -> bool:
     """Associate a permanent MP3 without replacing an existing reference."""
     with db:
         cursor = db.execute(
-            "UPDATE exercises SET audio_path = ?, updated_at = CURRENT_TIMESTAMP "
+            "UPDATE exercises SET audio_path = ?, updated_at = ? "
             "WHERE id = ? AND audio_path IS NULL",
-            (filename, exercise_id),
+            (filename, utc_now(), exercise_id),
         )
     return cursor.rowcount > 0
