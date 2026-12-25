@@ -4,11 +4,12 @@ from db.timeutil import iso_utc, utc_in_days, utc_now
 
 def create_user(db, email, display_name, password_hash=None, email_verified=False) -> int:
     with db:
-        cursor = db.execute(
-            "INSERT INTO users (email, email_verified, display_name, password_hash) VALUES (?, ?, ?, ?)",
+        row = db.execute(
+            "INSERT INTO users (email, email_verified, display_name, password_hash) "
+            "VALUES (?, ?, ?, ?) RETURNING id",
             (email, int(email_verified), display_name, password_hash),
-        )
-    return cursor.lastrowid
+        ).fetchone()
+    return row["id"]
 
 
 def get_user(db, user_id: int):
@@ -16,7 +17,7 @@ def get_user(db, user_id: int):
 
 
 def get_user_by_email(db, email: str):
-    return db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+    return db.execute("SELECT * FROM users WHERE lower(email) = lower(?)", (email,)).fetchone()
 
 
 def get_identity(db, provider: str, provider_user_id: str):
