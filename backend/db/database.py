@@ -1,42 +1,81 @@
-"""SQLite connection handling (standard-library sqlite3, no ORM)."""
+"""PostgreSQL (Neon) connection with the same small interface sqlite3 had."""
+import os
 import sqlite3
-from pathlib import Path
 
-from flask import current_app, g
-
-SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-
-
-def connect(db_path) -> sqlite3.Connection:
-    """Open a connection. Also used by the seed script, outside Flask."""
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row  # rows behave like dicts: row["text"]
-    conn.execute("PRAGMA foreign_keys = ON")  # SQLite ignores FKs unless enabled
-    return conn
+import psycopg
+from flask import g
+from psycopg.rows import dict_row
 
 
-def init_db(db_path) -> None:
-    """Create tables if they don't exist yet (safe to run on every start)."""
-    conn = connect(db_path)
+class Database:
+    def __init__(self, url: str):
+        self._conn = psycopg.connect(
+            url, autocommit=True, row_factory=dict_row, prepare_threshold=None
+        )
+        self._transactions = []
+
+    def _run(self, method: str, sql: str, params):
+        cursor = self._conn.cursor()
+        try:
+            # The repos use ? placeholders; psycopg expects %s.
+            getattr(cursor, method)(sql.replace("?", "%s"), params)
+        except psycopg.IntegrityError as error:
+            # Existing "except sqlite3.IntegrityError" blocks keep working.
+            raise sqlite3.IntegrityError(str(error)) from error
+        return cursor
+
+    def execute(self, sql: str, params=()):
+        return self._run("execute", sql, params)
+
+    def executemany(self, sql: str, rows):
+        return self._run("executemany", sql, rows)
+
+    def __enter__(self):
+        transaction = self._conn.transaction()
+        transaction.__enter__()
+        self._transactions.append(transaction)
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        return self._transactions.pop().__exit__(exc_type, exc, traceback)
+
+    def commit(self):
+        pass  # autocommit is on; "with db:" handles transactions
+
+    def close(self):
+        self._conn.close()
+
+
+def connect(_db_path=None) -> Database:
+    """The argument is ignored; it stays so seed.py and other callers still work."""
+    url = os.getenv("DATABASE_URL", "").strip()
+    if not url:
+        raise RuntimeError("DATABASE_URL is not set.")
+    return Database(url)
+
+
+def init_db(_db_path=None) -> None:
+    """Tables were created in Neon; fail at startup if they are not reachable."""
+    db = connect()
     try:
-        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        db.execute("SELECT 1 FROM exercises LIMIT 1")
     finally:
-        conn.close()
+        db.close()
 
 
-def get_db() -> sqlite3.Connection:
+def get_db() -> Database:
     """One connection per request, stored on Flask's `g` object."""
     if "db" not in g:
-        g.db = connect(current_app.config["DATABASE_PATH"])
+        g.db = connect()
     return g.db
 
 
 def close_db(_error=None) -> None:
-    conn = g.pop("db", None)
-    if conn is not None:
-        conn.close()
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
 
 
 def init_app(app) -> None:
-    init_db(app.config["DATABASE_PATH"])
+    init_db()
     app.teardown_appcontext(close_db)
