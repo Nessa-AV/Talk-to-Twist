@@ -12,9 +12,10 @@ def save_attempt(db, user_id: int, exercise_id: int, result: dict) -> int:
     match = result["text_match"]
     metrics = result["speech_metrics"]
     with db:
-        cursor = db.execute(
+        attempt_id = db.execute(
             "INSERT INTO attempts (user_id, exercise_id, similarity, word_match_ratio, "
-            "words_per_second, pause_count, recognition_confidence) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "words_per_second, pause_count, recognition_confidence) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
             (
                 user_id,
                 exercise_id,
@@ -24,8 +25,7 @@ def save_attempt(db, user_id: int, exercise_id: int, result: dict) -> int:
                 len(metrics["pauses"]),
                 result["recognition"]["average_confidence"],
             ),
-        )
-        attempt_id = cursor.lastrowid
+        ).fetchone()["id"]
         rows = [(attempt_id, word, "missing", None) for word in match["missing_words"]]
         rows += [
             (attempt_id, item["expected"], "substituted", item["recognized"])
@@ -50,13 +50,14 @@ def get_progress(db, user_id: int) -> dict:
         "SELECT a.exercise_id, e.text, COUNT(*) AS attempts, AVG(a.similarity) AS avg_similarity, "
         "MAX(a.similarity) AS best_similarity, MAX(a.created_at) AS last_at "
         "FROM attempts a JOIN exercises e ON e.id = a.exercise_id "
-        "WHERE a.user_id = ? GROUP BY a.exercise_id ORDER BY last_at DESC",
+        "WHERE a.user_id = ? GROUP BY a.exercise_id, e.text ORDER BY last_at DESC",
         (user_id,),
     ).fetchall()
 
     words = db.execute(
         "SELECT aw.expected_word AS word, COUNT(*) AS times, "
-        "SUM(aw.issue = 'missing') AS missing, SUM(aw.issue = 'substituted') AS substituted "
+        "COUNT(*) FILTER (WHERE aw.issue = 'missing') AS missing, "
+        "COUNT(*) FILTER (WHERE aw.issue = 'substituted') AS substituted "
         "FROM attempt_words aw JOIN attempts a ON a.id = aw.attempt_id "
         "WHERE a.user_id = ? GROUP BY aw.expected_word ORDER BY times DESC, word LIMIT 10",
         (user_id,),
